@@ -1,0 +1,6 @@
+{
+  "name": "مدار الواي فاي — التحكم بالشبكات المحيطة",
+  "description": "منصة متكاملة لمسح شبكات الواي فاي المحيطة، تحليل الطيف الترددي، تحسين القنوات تلقائياً، التحكم بالأجهزة المتصلة، وخريطة التغطية والتشخيص.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
