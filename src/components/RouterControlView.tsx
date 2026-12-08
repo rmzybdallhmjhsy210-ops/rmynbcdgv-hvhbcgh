@@ -2,15 +2,24 @@ import React, { useEffect, useMemo, useState } from 'react';
 import QRCode from 'qrcode';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
+  Copy,
   Download,
   ExternalLink,
   Eye,
   EyeOff,
+  KeyRound,
   QrCode,
   ShieldCheck,
+  Sparkles,
 } from 'lucide-react';
-import { openRouterGateway, type NativeConnectionStatus } from '../services/madarWifiBridge';
+import {
+  connectToNativeWifi,
+  isNativeAndroid,
+  openRouterGateway,
+  type NativeConnectionStatus,
+} from '../services/madarWifiBridge';
 import type {
   RouterConfig,
   SecurityFinding,
@@ -20,7 +29,9 @@ import type {
 import {
   CHANNELS_24GHZ,
   CHANNELS_5GHZ,
+  evaluatePasswordStrength,
   formatWifiQrPayload,
+  generateStrongWifiPassword,
   runSecurityAudit,
 } from '../utils/wifiPhysics';
 
@@ -41,10 +52,12 @@ export const RouterControlView: React.FC<RouterControlViewProps> = ({
   onSaveConfig,
   onOptimizeChannel,
 }) => {
+  const nativeMode = isNativeAndroid();
   const [gatewayInput, setGatewayInput] = useState(nativeConnection?.gatewayIp || '192.168.1.1');
   const [draft, setDraft] = useState<RouterConfig>(routerConfig);
   const [showPrimaryPass, setShowPrimaryPass] = useState(false);
   const [showGuestPass, setShowGuestPass] = useState(false);
+  const [copiedPass, setCopiedPass] = useState(false);
   const [qrTarget, setQrTarget] = useState<'primary' | 'guest'>('primary');
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
@@ -53,6 +66,17 @@ export const RouterControlView: React.FC<RouterControlViewProps> = ({
   useEffect(() => {
     setDraft(routerConfig);
   }, [routerConfig]);
+
+  useEffect(() => {
+    if (nativeConnection?.gatewayIp && nativeConnection.gatewayIp !== '0.0.0.0') {
+      setGatewayInput(nativeConnection.gatewayIp);
+    }
+  }, [nativeConnection?.gatewayIp]);
+
+  const passStrength = useMemo(
+    () => evaluatePasswordStrength(draft.primaryPassword),
+    [draft.primaryPassword]
+  );
 
   const findings = useMemo(
     () => runSecurityAudit(networks, draft),
@@ -196,27 +220,92 @@ export const RouterControlView: React.FC<RouterControlViewProps> = ({
             </div>
 
             <div>
-              <label htmlFor="primary-pass" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
-                كلمة المرور
-              </label>
+              <div className="flex items-center justify-between mb-1.5">
+                <label htmlFor="primary-pass" className="block text-xs font-medium text-slate-600 dark:text-slate-400">
+                  كلمة المرور {nativeMode ? '(لتوليد QR والاتصال الفعلي)' : ''}
+                </label>
+                {draft.primaryPassword && (
+                  <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                    {passStrength.label} ({passStrength.entropyBits} bit)
+                  </span>
+                )}
+              </div>
               <div className="relative">
                 <input
                   id="primary-pass"
                   type={showPrimaryPass ? 'text' : 'password'}
                   dir="ltr"
                   value={draft.primaryPassword}
+                  placeholder={nativeMode ? 'أدخل كلمة مرور الشبكة أو ولّد واحدة قوية' : ''}
                   onChange={(e) => setDraft({ ...draft, primaryPassword: e.target.value })}
-                  className="w-full pl-10 pr-3 py-2 min-h-[40px] text-sm font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
+                  className="w-full pl-24 pr-3 py-2 min-h-[40px] text-sm font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
                 />
-                <button
-                  type="button"
-                  onClick={() => setShowPrimaryPass((v) => !v)}
-                  aria-label={showPrimaryPass ? 'إخفاء كلمة مرور الشبكة الرئيسية' : 'إظهار كلمة مرور الشبكة الرئيسية'}
-                  className="absolute left-2 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-                >
-                  {showPrimaryPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
+                <div className="absolute left-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const generated = generateStrongWifiPassword(16);
+                      setDraft({ ...draft, primaryPassword: generated });
+                      setShowPrimaryPass(true);
+                    }}
+                    title="توليد كلمة مرور عشوائية قوية"
+                    aria-label="توليد كلمة مرور قوية"
+                    className="p-1.5 text-sky-600 hover:text-sky-700 dark:text-sky-400"
+                  >
+                    <Sparkles className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!draft.primaryPassword) return;
+                      await navigator.clipboard.writeText(draft.primaryPassword).catch(() => {});
+                      setCopiedPass(true);
+                      setTimeout(() => setCopiedPass(false), 1600);
+                    }}
+                    title="نسخ كلمة المرور"
+                    aria-label="نسخ كلمة المرور"
+                    className="p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                  >
+                    {copiedPass ? <Check className="w-4 h-4 text-emerald-500" /> : <Copy className="w-4 h-4" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowPrimaryPass((v) => !v)}
+                    aria-label={showPrimaryPass ? 'إخفاء كلمة مرور الشبكة الرئيسية' : 'إظهار كلمة مرور الشبكة الرئيسية'}
+                    className="p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                  >
+                    {showPrimaryPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
               </div>
+              {nativeMode && (
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={!draft.primarySsid || draft.primarySsid === 'غير متصل بشبكة'}
+                    onClick={async () => {
+                      try {
+                        await connectToNativeWifi(draft.primarySsid, draft.primaryPassword, draft.security);
+                        setSaveNotice(`تم إرسال بيانات ${draft.primarySsid} لحفظها في إعدادات واي فاي الهاتف.`);
+                      } catch (err) {
+                        setFormError(err instanceof Error ? err.message : 'تعذر حفظ الشبكة على الهاتف.');
+                      }
+                    }}
+                    className="px-3 py-1.5 min-h-[34px] text-xs font-medium border border-sky-200 dark:border-sky-800 text-sky-700 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40 rounded-lg inline-flex items-center gap-1.5 disabled:opacity-40"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>تطبيق على الهاتف</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openRouterGateway(gatewayInput)}
+                    className="px-3 py-1.5 min-h-[34px] text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg inline-flex items-center gap-1.5"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>تغييرها في الراوتر</span>
+                  </button>
+                </div>
+              )}
             </div>
 
             <div>
@@ -593,13 +682,13 @@ export const RouterControlView: React.FC<RouterControlViewProps> = ({
           )}
         </section>
 
-        {/* Real Router Admin Gateway & GitHub APK Builder */}
+        {/* Real Router Admin Gateway */}
         <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
           <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-            بوابة الراوتر الفعلية وبناء APK
+            بوابة إدارة الراوتر الفعلية
           </h3>
           <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-            افتح صفحة الإدارة الفعلية للراوتر على شبكتك لتطبيق تغييرات الأجهزة والـ MAC مباشرة:
+            افتح صفحة الإدارة الفعلية للراوتر على شبكتك لتغيير كلمة المرور، حظر المستخدمين بـ MAC، أو تعديل القناة مباشرة:
           </p>
           <div className="flex items-center gap-2">
             <label htmlFor="gateway-ip-input" className="sr-only">
@@ -622,14 +711,16 @@ export const RouterControlView: React.FC<RouterControlViewProps> = ({
               <span>فتح البوابة</span>
             </button>
           </div>
-          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400 space-y-1.5">
-            <div className="font-semibold text-slate-800 dark:text-slate-200">
-              تحويل المشروع إلى APK عبر GitHub Actions:
+          {!nativeMode && (
+            <div className="pt-3 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400 space-y-1.5">
+              <div className="font-semibold text-slate-800 dark:text-slate-200">
+                تحويل المشروع إلى APK عبر GitHub Actions:
+              </div>
+              <div>1. ارفع المشروع إلى مستودع GitHub الخاص بك.</div>
+              <div>2. افتح تبويب Actions وشغّل مسار Build Android APK.</div>
+              <div>3. نزّل ملف Madar-WiFi-APK مباشرة وثبّته على هاتف أندرويد.</div>
             </div>
-            <div>1. ارفع المشروع إلى مستودع GitHub الخاص بك.</div>
-            <div>2. افتح تبويب Actions وشغّل مسار Build Android APK.</div>
-            <div>3. نزّل ملف Madar-WiFi-APK مباشرة وثبّته على هاتف أندرويد.</div>
-          </div>
+          )}
         </section>
       </div>
     </div>

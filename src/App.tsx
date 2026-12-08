@@ -429,6 +429,7 @@ export default function App() {
               {activeTab === 'devices' && (
                 <DevicesView
                   devices={state.devices}
+                  nativeConnection={nativeConnection}
                   isBusy={isBusy}
                   onScanLanDevices={handleScanLanDevices}
                   onUpdateDevice={handleUpdateDevice}

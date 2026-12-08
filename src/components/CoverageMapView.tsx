@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Plus, RotateCcw, Save, Trash2 } from 'lucide-react';
+import { MapPin, Plus, RotateCcw, Save, Trash2 } from 'lucide-react';
 import type {
   FloorplanNode,
   FloorplanWall,
+  RealMeasuredPoint,
   WallMaterial,
   WifiBand,
 } from '../types/wifi';
@@ -11,6 +12,7 @@ import {
   rssiLabelAr,
   rssiToQualityPercent,
 } from '../utils/wifiPhysics';
+import { getNativeConnectionStatus, isNativeAndroid } from '../services/madarWifiBridge';
 
 interface CoverageMapViewProps {
   nodes: FloorplanNode[];
@@ -46,9 +48,11 @@ export const CoverageMapView: React.FC<CoverageMapViewProps> = ({
   isBusy,
   onSaveFloorplan,
 }) => {
+  const nativeMode = isNativeAndroid();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [nodes, setNodes] = useState<FloorplanNode[]>(initialNodes);
   const [walls, setWalls] = useState<FloorplanWall[]>(initialWalls);
+  const [measuredPoints, setMeasuredPoints] = useState<RealMeasuredPoint[]>([]);
   const [tool, setTool] = useState<ToolMode>('move');
   const [wallMaterial, setWallMaterial] = useState<WallMaterial>('brick');
   const [bandFilter, setBandFilter] = useState<'all' | WifiBand>('all');
@@ -181,32 +185,46 @@ export const CoverageMapView: React.FC<CoverageMapViewProps> = ({
       ctx.fillText(node.label, node.x, node.y - 22);
     }
 
+    // Draw real measured walk-test pins
+    for (const mp of measuredPoints) {
+      ctx.beginPath();
+      ctx.arc(mp.x, mp.y, 11, 0, Math.PI * 2);
+      ctx.fillStyle = mp.rssiDbm >= -60 ? '#10b981' : mp.rssiDbm >= -72 ? '#f59e0b' : '#ef4444';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 10px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(`${mp.rssiDbm}`, mp.x, mp.y + 3.5);
+    }
+
     // Probe crosshair
     ctx.beginPath();
     ctx.arc(cursorPoint.x, cursorPoint.y, 5, 0, Math.PI * 2);
     ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 1.5;
     ctx.stroke();
-  }, [nodes, walls, bandFilter, drawingWallStart, cursorPoint]);
+  }, [nodes, walls, measuredPoints, bandFilter, drawingWallStart, cursorPoint]);
 
-  const getCanvasCoords = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const toCanvasPoint = (clientX: number, clientY: number) => {
     const canvas = canvasRef.current;
     if (!canvas) return { x: 0, y: 0 };
     const rect = canvas.getBoundingClientRect();
     const scaleX = CANVAS_W / rect.width;
     const scaleY = CANVAS_H / rect.height;
     return {
-      x: Math.max(10, Math.min(CANVAS_W - 10, Math.round((e.clientX - rect.left) * scaleX))),
-      y: Math.max(10, Math.min(CANVAS_H - 10, Math.round((e.clientY - rect.top) * scaleY))),
+      x: Math.max(10, Math.min(CANVAS_W - 10, Math.round((clientX - rect.left) * scaleX))),
+      y: Math.max(10, Math.min(CANVAS_H - 10, Math.round((clientY - rect.top) * scaleY))),
     };
   };
 
-  const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const pt = getCanvasCoords(e);
+  const startPointer = (pt: { x: number; y: number }) => {
     setCursorPoint(pt);
-
     if (tool === 'move') {
-      const hit = nodes.find((n) => Math.hypot(n.x - pt.x, n.y - pt.y) <= 22);
+      const hit = nodes.find((n) => Math.hypot(n.x - pt.x, n.y - pt.y) <= 28);
       if (hit) {
         setDraggingNodeId(hit.id);
       }
@@ -215,8 +233,7 @@ export const CoverageMapView: React.FC<CoverageMapViewProps> = ({
     }
   };
 
-  const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const pt = getCanvasCoords(e);
+  const movePointer = (pt: { x: number; y: number }) => {
     setCursorPoint(pt);
     if (tool === 'move' && draggingNodeId) {
       setNodes((prev) =>
@@ -225,8 +242,7 @@ export const CoverageMapView: React.FC<CoverageMapViewProps> = ({
     }
   };
 
-  const handleMouseUp = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const pt = getCanvasCoords(e);
+  const endPointer = (pt: { x: number; y: number }) => {
     if (tool === 'move') {
       setDraggingNodeId(null);
     } else if (tool === 'wall' && drawingWallStart) {
@@ -243,6 +259,51 @@ export const CoverageMapView: React.FC<CoverageMapViewProps> = ({
       }
       setDrawingWallStart(null);
     }
+  };
+
+  const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    startPointer(toCanvasPoint(e.clientX, e.clientY));
+  };
+
+  const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    movePointer(toCanvasPoint(e.clientX, e.clientY));
+  };
+
+  const handleMouseUp = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    endPointer(toCanvasPoint(e.clientX, e.clientY));
+  };
+
+  const handleTouchStart = (e: React.TouchEvent<HTMLCanvasElement>) => {
+    if (e.touches.length === 0) return;
+    startPointer(toCanvasPoint(e.touches[0].clientX, e.touches[0].clientY));
+  };
+
+  const handleTouchMove = (e: React.TouchEvent<HTMLCanvasElement>) => {
+    if (e.touches.length === 0) return;
+    movePointer(toCanvasPoint(e.touches[0].clientX, e.touches[0].clientY));
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent<HTMLCanvasElement>) => {
+    const touch = e.changedTouches[0];
+    endPointer(touch ? toCanvasPoint(touch.clientX, touch.clientY) : cursorPoint);
+  };
+
+  const handleRecordRealMeasurement = async () => {
+    const conn = await getNativeConnectionStatus();
+    if (!conn || !conn.connected) {
+      setSaveMessage('اتصل بشبكة واي فاي أولاً لتسجيل قراءة الإشارة الحقيقية على الخريطة.');
+      return;
+    }
+    const point: RealMeasuredPoint = {
+      id: `mp-${Date.now()}`,
+      x: cursorPoint.x,
+      y: cursorPoint.y,
+      rssiDbm: conn.rssiDbm,
+      ssid: conn.ssid,
+      measuredAt: new Date().toLocaleTimeString('ar-EG'),
+    };
+    setMeasuredPoints((prev) => [...prev, point]);
+    setSaveMessage(`تم تثبيت قراءة حقيقية (${conn.rssiDbm} dBm) لشبكة ${conn.ssid} عند الموضع المحدد.`);
   };
 
   const handleAddRepeater = () => {
@@ -292,6 +353,16 @@ export const CoverageMapView: React.FC<CoverageMapViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {nativeMode && (
+              <button
+                type="button"
+                onClick={handleRecordRealMeasurement}
+                className="px-3.5 py-2 min-h-[40px] text-xs font-medium bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <MapPin className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>تثبيت قراءة الهاتف الحقيقية</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={handleAddRepeater}
@@ -426,7 +497,10 @@ export const CoverageMapView: React.FC<CoverageMapViewProps> = ({
                 setDraggingNodeId(null);
                 setDrawingWallStart(null);
               }}
-              className="w-full h-auto block cursor-crosshair"
+              onTouchStart={handleTouchStart}
+              onTouchMove={handleTouchMove}
+              onTouchEnd={handleTouchEnd}
+              className="w-full h-auto block cursor-crosshair touch-none"
             />
           </div>
 

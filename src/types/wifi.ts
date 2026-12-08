@@ -41,6 +41,20 @@ export interface ConnectedDevice {
   status: DeviceStatus;
   isGuest: boolean;
   connectedMinutes: number;
+  vendor?: string;
+  latencyMs?: number;
+  openPorts?: number[];
+  isGateway?: boolean;
+  isSelf?: boolean;
+}
+
+export interface RealMeasuredPoint {
+  id: string;
+  x: number;
+  y: number;
+  rssiDbm: number;
+  ssid: string;
+  measuredAt: string;
 }
 
 export interface RouterConfig {

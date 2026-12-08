@@ -253,7 +253,7 @@ export function runSecurityAudit(
     });
   }
 
-  if (routerConfig.primaryPassword.length < 12) {
+  if (routerConfig.primaryPassword.length > 0 && routerConfig.primaryPassword.length < 12) {
     findings.push({
       id: 'sec-weak-pass',
       severity: 'medium',
@@ -313,4 +313,41 @@ export function validateHostOrIp(input: string): boolean {
   const hostRegex =
     /^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])$/;
   return hostRegex.test(trimmed);
+}
+
+export function evaluatePasswordStrength(password: string): {
+  score: number;
+  label: string;
+  entropyBits: number;
+} {
+  if (!password) {
+    return { score: 0, label: 'غير مدخلة', entropyBits: 0 };
+  }
+  let charset = 0;
+  if (/[a-z]/.test(password)) charset += 26;
+  if (/[A-Z]/.test(password)) charset += 26;
+  if (/[0-9]/.test(password)) charset += 10;
+  if (/[^a-zA-Z0-9]/.test(password)) charset += 32;
+  const entropyBits = Math.round(password.length * Math.log2(Math.max(2, charset)));
+  const score = Math.min(100, Math.round((entropyBits / 90) * 100));
+  let label = 'ضعيفة';
+  if (score >= 80 && password.length >= 12) label = 'قوية جداً';
+  else if (score >= 55 && password.length >= 10) label = 'جيدة';
+  else if (password.length >= 8) label = 'متوسطة';
+  return { score, label, entropyBits };
+}
+
+export function generateStrongWifiPassword(length = 16): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*_-';
+  const arr = new Uint32Array(length);
+  if (typeof globalThis.crypto !== 'undefined' && globalThis.crypto.getRandomValues) {
+    globalThis.crypto.getRandomValues(arr);
+  } else {
+    for (let i = 0; i < length; i++) arr[i] = Math.floor(Math.random() * chars.length);
+  }
+  let out = '';
+  for (let i = 0; i < length; i++) {
+    out += chars[arr[i] % chars.length];
+  }
+  return out;
 }

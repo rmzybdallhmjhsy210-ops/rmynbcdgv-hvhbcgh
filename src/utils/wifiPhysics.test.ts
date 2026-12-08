@@ -4,7 +4,9 @@ import {
   calculateChannelInterference,
   channelToCenterFreqMHz,
   computePointRssiDbm,
+  evaluatePasswordStrength,
   formatWifiQrPayload,
+  generateStrongWifiPassword,
   recommendOptimalChannel,
   rssiToQualityPercent,
   runSecurityAudit,
@@ -135,4 +137,17 @@ test('validateHostOrIp rejects injection characters and accepts valid hosts/IPs'
   assert.equal(validateHostOrIp('google.com; rm -rf /'), false);
   assert.equal(validateHostOrIp('999.999.1.1'), false);
   assert.equal(validateHostOrIp(''), false);
+});
+
+test('evaluatePasswordStrength and generateStrongWifiPassword enforce strong entropy', () => {
+  const empty = evaluatePasswordStrength('');
+  assert.equal(empty.score, 0);
+  const weak = evaluatePasswordStrength('12345');
+  assert.ok(weak.score < 50);
+
+  const generated = generateStrongWifiPassword(18);
+  assert.equal(generated.length, 18);
+  const strong = evaluatePasswordStrength(generated);
+  assert.ok(strong.score >= 80);
+  assert.ok(strong.entropyBits >= 80);
 });
