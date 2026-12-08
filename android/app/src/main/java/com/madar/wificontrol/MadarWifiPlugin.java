@@ -274,7 +274,9 @@ public class MadarWifiPlugin extends Plugin {
 
                     if (!reachable) return null;
 
-                    String mac = arpMap.getOrDefault(targetIp, isSelf ? "هذا الجهاز" : "غير متاح (Android 11+)");
+                    String mac = arpMap.containsKey(targetIp)
+                        ? arpMap.get(targetIp)
+                        : (isSelf ? "هذا الجهاز" : "غير متاح (Android 11+)");
                     String hostname = targetIp;
                     try {
                         String resolved = InetAddress.getByName(targetIp).getHostName();
@@ -321,7 +323,8 @@ public class MadarWifiPlugin extends Plugin {
     @PluginMethod
     public void probeHost(PluginCall call) {
         final String host = call.getString("host", "").trim();
-        final int port = call.getInt("port", 443);
+        Integer portObj = call.getInt("port", 443);
+        final int port = portObj != null ? portObj : 443;
         if (host.isEmpty()) {
             call.reject("اسم النطاق أو عنوان IP مطلوب");
             return;
