@@ -1,4 +1,3 @@
-import { createSeedState } from '../data/seedState';
 import type {
   ConnectedDevice,
   FloorplanNode,
@@ -6,8 +5,9 @@ import type {
   RouterConfig,
   SystemStatePayload,
 } from '../types/wifi';
-import { recommendOptimalChannel } from '../utils/wifiPhysics';
+import { channelToCenterFreqMHz, recommendOptimalChannel } from '../utils/wifiPhysics';
 import {
+  ensureWifiPermissions,
   getNativeConnectionStatus,
   isNativeAndroid,
   scanNativeLanDevices,
@@ -15,37 +15,117 @@ import {
   type NativeConnectionStatus,
 } from './madarWifiBridge';
 
-const APK_STORAGE_KEY = 'madar_wifi_apk_state_v1';
+const APK_LEGACY_STORAGE_KEY = 'madar_wifi_apk_state_v1';
+const APK_STORAGE_KEY = 'madar_wifi_apk_state_v2';
 
 export interface LoadedRuntimeState {
   state: SystemStatePayload;
   nativeConnection: NativeConnectionStatus | null;
   permissionRequired: boolean;
+  locationRequired: boolean;
+  wifiDisabled: boolean;
 }
 
-function readApkState(): SystemStatePayload {
+function createRealApkInitialState(): SystemStatePayload {
+  return {
+    lastScanAt: new Date().toISOString(),
+    networks: [],
+    devices: [],
+    routerConfig: {
+      primarySsid: 'غير متصل بشبكة',
+      primaryPassword: '',
+      security: 'WPA2/WPA3',
+      band24Channel: 6,
+      band5Channel: 36,
+      width24: 20,
+      width5: 80,
+      txPowerPercent: 100,
+      wpsEnabled: false,
+      bandSteering: true,
+      guestEnabled: false,
+      guestSsid: 'Guest_WiFi',
+      guestPassword: '',
+      guestIsolated: true,
+      dnsPrimary: '1.1.1.1',
+      dnsSecondary: '8.8.8.8',
+    },
+    floorplanNodes: [
+      { id: 'ap-main', label: 'الراوتر الرئيسي', type: 'router', x: 240, y: 210, txPowerDbm: 20, band: '5GHz' },
+    ],
+    floorplanWalls: [
+      { id: 'wall-1', x1: 140, y1: 110, x2: 620, y2: 110, material: 'concrete' },
+      { id: 'wall-2', x1: 380, y1: 110, x2: 380, y2: 350, material: 'brick' },
+    ],
+  };
+}
+
+function readApkPreferencesOnly(): SystemStatePayload {
   try {
+    localStorage.removeItem(APK_LEGACY_STORAGE_KEY);
     const raw = localStorage.getItem(APK_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as SystemStatePayload;
-      if (parsed && Array.isArray(parsed.networks) && Array.isArray(parsed.devices) && parsed.routerConfig) {
-        return parsed;
+      if (parsed && parsed.routerConfig && Array.isArray(parsed.floorplanNodes)) {
+        return {
+          ...parsed,
+          // NEVER show stale/cached fake networks or devices before a real hardware scan
+          networks: [],
+          devices: [],
+        };
       }
     }
   } catch {
     // Ignore parse error
   }
-  const initial = createSeedState();
+  const initial = createRealApkInitialState();
   saveApkState(initial);
   return initial;
 }
 
 function saveApkState(state: SystemStatePayload): void {
   try {
-    localStorage.setItem(APK_STORAGE_KEY, JSON.stringify(state));
+    // Persist user router/floorplan preferences without caching stale RF scans as real
+    const sanitized: SystemStatePayload = {
+      ...state,
+      networks: [],
+      devices: [],
+    };
+    localStorage.setItem(APK_STORAGE_KEY, JSON.stringify(sanitized));
   } catch {
     // Ignore storage quota error
   }
+}
+
+function freqToChannel(freqMHz: number): number {
+  if (freqMHz === 2484) return 14;
+  if (freqMHz >= 2412 && freqMHz <= 2472) return Math.round((freqMHz - 2412) / 5) + 1;
+  if (freqMHz >= 5000 && freqMHz <= 5900) return Math.round((freqMHz - 5000) / 5);
+  return 0;
+}
+
+function applyNativeConnectionToRouterConfig(
+  config: RouterConfig,
+  conn: NativeConnectionStatus | null,
+  networks: SystemStatePayload['networks']
+): RouterConfig {
+  if (!conn || !conn.connected) return config;
+  const activeChannel = conn.frequencyMHz > 0 ? freqToChannel(conn.frequencyMHz) : 0;
+  const matchedNet = networks.find((n) => n.isManaged || (conn.bssid && n.bssid === conn.bssid));
+  return {
+    ...config,
+    primarySsid: conn.ssid || config.primarySsid,
+    dnsPrimary: conn.dns1 || config.dnsPrimary,
+    dnsSecondary: conn.dns2 || config.dnsSecondary,
+    band24Channel:
+      conn.frequencyMHz > 0 && conn.frequencyMHz < 4900 && activeChannel > 0
+        ? activeChannel
+        : config.band24Channel,
+    band5Channel:
+      conn.frequencyMHz >= 4900 && activeChannel > 0
+        ? activeChannel
+        : config.band5Channel,
+    security: matchedNet?.security || config.security,
+  };
 }
 
 export async function loadInitialRuntimeState(): Promise<LoadedRuntimeState> {
@@ -53,38 +133,52 @@ export async function loadInitialRuntimeState(): Promise<LoadedRuntimeState> {
     const res = await fetch('/api/state');
     if (!res.ok) throw new Error('تعذر تحميل حالة الشبكة');
     const state = (await res.json()) as SystemStatePayload;
-    return { state, nativeConnection: null, permissionRequired: false };
-  }
-
-  let state = readApkState();
-  const [conn, scan] = await Promise.all([
-    getNativeConnectionStatus(),
-    scanNativeNetworks(),
-  ]);
-
-  if (conn?.connected && conn.ssid) {
-    state = {
-      ...state,
-      routerConfig: {
-        ...state.routerConfig,
-        primarySsid: conn.ssid,
-      },
+    return {
+      state,
+      nativeConnection: null,
+      permissionRequired: false,
+      locationRequired: false,
+      wifiDisabled: false,
     };
   }
 
-  if (scan.networks.length > 0) {
-    state = {
-      ...state,
-      networks: scan.networks,
-      lastScanAt: new Date().toISOString(),
-    };
+  let state = readApkPreferencesOnly();
+
+  // Proactively request real Wi-Fi/Location permissions on first Android launch
+  let scan = await scanNativeNetworks();
+  if (scan.permissionRequired) {
+    const perm = await ensureWifiPermissions();
+    if (perm.granted) {
+      scan = await scanNativeNetworks();
+    }
   }
+
+  const conn = await getNativeConnectionStatus();
+  let lanDevices: ConnectedDevice[] = [];
+  if (conn?.connected) {
+    try {
+      const lan = await scanNativeLanDevices();
+      lanDevices = lan.devices;
+    } catch {
+      lanDevices = [];
+    }
+  }
+
+  state = {
+    ...state,
+    lastScanAt: new Date().toISOString(),
+    networks: scan.networks,
+    devices: lanDevices,
+    routerConfig: applyNativeConnectionToRouterConfig(state.routerConfig, conn, scan.networks),
+  };
 
   saveApkState(state);
   return {
     state,
     nativeConnection: conn,
     permissionRequired: scan.permissionRequired,
+    locationRequired: !scan.locationEnabled,
+    wifiDisabled: !scan.wifiEnabled,
   };
 }
 
@@ -93,27 +187,37 @@ export async function scanEnvironmentState(current: SystemStatePayload): Promise
     const res = await fetch('/api/scan', { method: 'POST' });
     if (!res.ok) throw new Error('فشل المسح');
     const state = (await res.json()) as SystemStatePayload;
-    return { state, nativeConnection: null, permissionRequired: false };
+    return {
+      state,
+      nativeConnection: null,
+      permissionRequired: false,
+      locationRequired: false,
+      wifiDisabled: false,
+    };
   }
 
-  const [conn, scan] = await Promise.all([
-    getNativeConnectionStatus(),
-    scanNativeNetworks(),
-  ]);
+  let scan = await scanNativeNetworks();
+  if (scan.permissionRequired) {
+    const perm = await ensureWifiPermissions();
+    if (perm.granted) {
+      scan = await scanNativeNetworks();
+    }
+  }
 
+  const conn = await getNativeConnectionStatus();
   const nextState: SystemStatePayload = {
     ...current,
     lastScanAt: new Date().toISOString(),
-    networks: scan.networks.length > 0 ? scan.networks : current.networks,
-    routerConfig: conn?.connected && conn.ssid
-      ? { ...current.routerConfig, primarySsid: conn.ssid }
-      : current.routerConfig,
+    networks: scan.networks,
+    routerConfig: applyNativeConnectionToRouterConfig(current.routerConfig, conn, scan.networks),
   };
   saveApkState(nextState);
   return {
     state: nextState,
     nativeConnection: conn,
     permissionRequired: scan.permissionRequired,
+    locationRequired: !scan.locationEnabled,
+    wifiDisabled: !scan.wifiEnabled,
   };
 }
 
@@ -131,7 +235,7 @@ export async function scanLanDevicesState(current: SystemStatePayload): Promise<
   const lan = await scanNativeLanDevices();
   const nextState: SystemStatePayload = {
     ...current,
-    devices: lan.devices.length > 0 ? lan.devices : current.devices,
+    devices: lan.devices,
   };
   saveApkState(nextState);
   return { state: nextState, gatewayIp: lan.gatewayIp };
@@ -243,14 +347,14 @@ export async function addDeviceState(
   const newDevice: ConnectedDevice = {
     id: `dev-${Date.now()}`,
     name: payload.name.trim(),
-    hostname: `device-${Date.now().toString().slice(-4)}.local`,
-    ip: payload.ip.trim() || `192.168.1.${Math.floor(100 + Math.random() * 120)}`,
+    hostname: payload.ip.trim() || 'manual-rule.local',
+    ip: payload.ip.trim() || '—',
     mac: payload.mac.trim().toUpperCase(),
     deviceType: 'iot',
     band: payload.band,
-    rssiDbm: -62,
-    downloadMbps: payload.status === 'blocked' ? 0 : 8.4,
-    uploadMbps: payload.status === 'blocked' ? 0 : 1.9,
+    rssiDbm: -60,
+    downloadMbps: 0,
+    uploadMbps: 0,
     bandwidthCapMbps: null,
     priority: 'normal',
     status: payload.status,
@@ -318,7 +422,16 @@ export async function resetFactoryDefaultsState(): Promise<SystemStatePayload> {
     return (await res.json()) as SystemStatePayload;
   }
 
-  const fresh = createSeedState();
+  const fresh = createRealApkInitialState();
   saveApkState(fresh);
-  return fresh;
+  const [scan, conn] = await Promise.all([scanNativeNetworks(), getNativeConnectionStatus()]);
+  return {
+    ...fresh,
+    lastScanAt: new Date().toISOString(),
+    networks: scan.networks,
+    routerConfig: applyNativeConnectionToRouterConfig(fresh.routerConfig, conn, scan.networks),
+  };
 }
+
+// Re-export helper to avoid unused import lint if needed
+export { channelToCenterFreqMHz };

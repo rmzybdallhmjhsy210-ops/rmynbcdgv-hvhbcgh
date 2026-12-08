@@ -22,6 +22,8 @@ import type {
 } from './types/wifi';
 import {
   ensureWifiPermissions,
+  isNativeAndroid,
+  openAppSettings,
   type NativeConnectionStatus,
 } from './services/madarWifiBridge';
 import {
@@ -62,6 +64,8 @@ export default function App() {
   const [state, setState] = useState<SystemStatePayload | null>(null);
   const [nativeConnection, setNativeConnection] = useState<NativeConnectionStatus | null>(null);
   const [permissionRequired, setPermissionRequired] = useState(false);
+  const [locationRequired, setLocationRequired] = useState(false);
+  const [wifiDisabled, setWifiDisabled] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [isBusy, setIsBusy] = useState(false);
@@ -79,6 +83,8 @@ export default function App() {
       setState(loaded.state);
       setNativeConnection(loaded.nativeConnection);
       setPermissionRequired(loaded.permissionRequired);
+      setLocationRequired(loaded.locationRequired);
+      setWifiDisabled(loaded.wifiDisabled);
     } catch {
       setError('تعذر الاتصال بخادم إدارة الشبكة.');
     } finally {
@@ -90,7 +96,7 @@ export default function App() {
     fetchState();
   }, [fetchState]);
 
-  const handleScan = async () => {
+  const handleScan = useCallback(async () => {
     if (!state) return;
     setIsBusy(true);
     setError(null);
@@ -99,22 +105,52 @@ export default function App() {
       setState(updated.state);
       setNativeConnection(updated.nativeConnection);
       setPermissionRequired(updated.permissionRequired);
+      setLocationRequired(updated.locationRequired);
+      setWifiDisabled(updated.wifiDisabled);
     } catch {
       setError('حدث خطأ أثناء إعادة مسح الشبكات المحيطة.');
     } finally {
       setIsBusy(false);
     }
-  };
+  }, [state]);
+
+  const lastAutoScanRef = React.useRef<number>(0);
+
+  // Auto-refresh real Wi-Fi state when returning from Android Settings (Location / Wi-Fi / Permissions)
+  useEffect(() => {
+    if (!isNativeAndroid()) return;
+    const onVisibilityChange = () => {
+      const now = Date.now();
+      if (
+        document.visibilityState === 'visible' &&
+        !loading &&
+        !isBusy &&
+        state &&
+        now - lastAutoScanRef.current > 4000
+      ) {
+        lastAutoScanRef.current = now;
+        handleScan();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, [handleScan, isBusy, loading, state]);
 
   const handleRequestNativePermissions = async () => {
     setIsBusy(true);
     try {
-      const granted = await ensureWifiPermissions();
-      if (granted && state) {
+      const perm = await ensureWifiPermissions();
+      if (!perm.granted) {
+        await openAppSettings();
+        return;
+      }
+      if (state) {
         const updated = await scanEnvironmentState(state);
         setState(updated.state);
         setNativeConnection(updated.nativeConnection);
         setPermissionRequired(updated.permissionRequired);
+        setLocationRequired(updated.locationRequired);
+        setWifiDisabled(updated.wifiDisabled);
       }
     } finally {
       setIsBusy(false);
@@ -380,8 +416,11 @@ export default function App() {
                   lastScanAt={state.lastScanAt}
                   isBusy={isBusy}
                   permissionRequired={permissionRequired}
+                  locationRequired={locationRequired}
+                  wifiDisabled={wifiDisabled}
                   nativeConnection={nativeConnection}
                   onRequestNativePermissions={handleRequestNativePermissions}
+                  onRescan={handleScan}
                   onOptimizeChannel={handleOptimizeChannel}
                   onTogglePin={handleTogglePin}
                   onInspectInRouter={() => setActiveTab('router')}

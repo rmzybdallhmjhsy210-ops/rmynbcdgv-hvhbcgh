@@ -3,6 +3,7 @@ import type { ConnectedDevice, SurroundingNetwork } from '../types/wifi';
 
 export interface NativeConnectionStatus {
   wifiEnabled: boolean;
+  locationEnabled?: boolean;
   connected: boolean;
   ssid: string;
   bssid: string;
@@ -35,11 +36,19 @@ export interface SpeedResult {
   measuredAt: string;
 }
 
+export interface NativeConnectResult {
+  connected: boolean;
+  cancelled?: boolean;
+  openedWifiPanel?: boolean;
+  ssid: string;
+}
+
 interface MadarWifiPluginInterface {
-  ensurePermissions(): Promise<{ granted: boolean }>;
+  ensurePermissions(): Promise<{ granted: boolean; locationEnabled?: boolean }>;
   scanSurroundingNetworks(): Promise<{
     permissionRequired: boolean;
     wifiEnabled?: boolean;
+    locationEnabled?: boolean;
     networks: SurroundingNetwork[];
   }>;
   getConnectionStatus(): Promise<NativeConnectionStatus>;
@@ -59,8 +68,14 @@ interface MadarWifiPluginInterface {
   }>;
   probeHost(options: { host: string; port: number }): Promise<ProbeResult>;
   openSystemWifiSettings(): Promise<void>;
+  openLocationSettings(): Promise<void>;
+  openAppSettings(): Promise<void>;
   openRouterGateway(options: { gatewayIp: string }): Promise<void>;
-  connectToNetwork(options: { ssid: string; password?: string }): Promise<{ connected: boolean; ssid: string }>;
+  connectToNetwork(options: {
+    ssid: string;
+    password?: string;
+    security?: string;
+  }): Promise<NativeConnectResult>;
 }
 
 const MadarWifi = registerPlugin<MadarWifiPluginInterface>('MadarWifi');
@@ -69,24 +84,32 @@ export function isNativeAndroid(): boolean {
   return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
 }
 
-export async function ensureWifiPermissions(): Promise<boolean> {
-  if (!isNativeAndroid()) return true;
+export async function ensureWifiPermissions(): Promise<{
+  granted: boolean;
+  locationEnabled: boolean;
+}> {
+  if (!isNativeAndroid()) return { granted: true, locationEnabled: true };
   const res = await MadarWifi.ensurePermissions();
-  return Boolean(res.granted);
+  return {
+    granted: Boolean(res.granted),
+    locationEnabled: res.locationEnabled !== false,
+  };
 }
 
 export async function scanNativeNetworks(): Promise<{
   permissionRequired: boolean;
   wifiEnabled: boolean;
+  locationEnabled: boolean;
   networks: SurroundingNetwork[];
 }> {
   if (!isNativeAndroid()) {
-    return { permissionRequired: false, wifiEnabled: true, networks: [] };
+    return { permissionRequired: false, wifiEnabled: true, locationEnabled: true, networks: [] };
   }
   const res = await MadarWifi.scanSurroundingNetworks();
   return {
     permissionRequired: Boolean(res.permissionRequired),
     wifiEnabled: res.wifiEnabled !== false,
+    locationEnabled: res.locationEnabled !== false,
     networks: res.networks || [],
   };
 }
@@ -115,13 +138,13 @@ export async function scanNativeLanDevices(): Promise<{
     deviceType: item.isGateway ? 'iot' : item.isSelf ? 'phone' : 'laptop',
     band: '5GHz',
     rssiDbm: item.isSelf ? -36 : -54,
-    downloadMbps: item.isGateway ? 0 : 12.4,
-    uploadMbps: item.isGateway ? 0 : 2.8,
+    downloadMbps: 0,
+    uploadMbps: 0,
     bandwidthCapMbps: null,
     priority: item.isGateway || item.isSelf ? 'high' : 'normal',
     status: 'connected',
     isGuest: false,
-    connectedMinutes: 15,
+    connectedMinutes: 1,
   }));
   return {
     devices: mapped,
@@ -133,6 +156,18 @@ export async function scanNativeLanDevices(): Promise<{
 export async function openSystemWifiSettings(): Promise<void> {
   if (isNativeAndroid()) {
     await MadarWifi.openSystemWifiSettings();
+  }
+}
+
+export async function openLocationSettings(): Promise<void> {
+  if (isNativeAndroid()) {
+    await MadarWifi.openLocationSettings();
+  }
+}
+
+export async function openAppSettings(): Promise<void> {
+  if (isNativeAndroid()) {
+    await MadarWifi.openAppSettings();
   }
 }
 
@@ -149,9 +184,17 @@ export async function openRouterGateway(gatewayIp: string): Promise<void> {
   a.click();
 }
 
-export async function connectToNativeWifi(ssid: string, password?: string): Promise<void> {
-  if (!isNativeAndroid()) return;
-  await MadarWifi.connectToNetwork({ ssid, password: password || '' });
+export async function connectToNativeWifi(
+  ssid: string,
+  password?: string,
+  security?: string
+): Promise<NativeConnectResult> {
+  if (!isNativeAndroid()) return { connected: false, ssid };
+  return MadarWifi.connectToNetwork({
+    ssid,
+    password: password || '',
+    security: security || 'WPA2-PSK',
+  });
 }
 
 export async function probeHostAuto(host: string, port: number): Promise<ProbeResult> {

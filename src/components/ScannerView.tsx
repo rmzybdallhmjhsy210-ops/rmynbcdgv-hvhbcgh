@@ -20,6 +20,8 @@ import {
 import {
   connectToNativeWifi,
   isNativeAndroid,
+  openAppSettings,
+  openLocationSettings,
   openRouterGateway,
   openSystemWifiSettings,
   type NativeConnectionStatus,
@@ -32,8 +34,11 @@ interface ScannerViewProps {
   lastScanAt: string;
   isBusy: boolean;
   permissionRequired?: boolean;
+  locationRequired?: boolean;
+  wifiDisabled?: boolean;
   nativeConnection?: NativeConnectionStatus | null;
   onRequestNativePermissions?: () => void;
+  onRescan?: () => void;
   onOptimizeChannel: (band: '2.4GHz' | '5GHz' | 'both') => void;
   onTogglePin: (networkId: string) => void;
   onInspectInRouter: () => void;
@@ -45,8 +50,11 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
   lastScanAt,
   isBusy,
   permissionRequired = false,
+  locationRequired = false,
+  wifiDisabled = false,
   nativeConnection = null,
   onRequestNativePermissions,
+  onRescan,
   onOptimizeChannel,
   onTogglePin,
   onInspectInRouter,
@@ -130,12 +138,25 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
   const handleConnectSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!connectTarget) return;
-    setConnectStatus('جاري طلب الاتصال بالشبكة...');
+    setConnectStatus('جاري إرسال طلب الاتصال بالشبكة...');
     try {
-      await connectToNativeWifi(connectTarget.ssid, connectPassword);
-      setConnectStatus(`تم إرسال طلب الاتصال بالشبكة ${connectTarget.ssid}`);
+      const res = await connectToNativeWifi(
+        connectTarget.ssid,
+        connectPassword,
+        connectTarget.security
+      );
+      if (res.openedWifiPanel) {
+        setConnectStatus(`تم اقتراح الشبكة ${connectTarget.ssid}. اخترها الآن من قائمة الواي فاي لإتمام الاتصال.`);
+      } else if (res.cancelled) {
+        setConnectStatus(`تم إلغاء حفظ الاتصال بالشبكة ${connectTarget.ssid}.`);
+      } else {
+        setConnectStatus(`تمت إضافة الشبكة ${connectTarget.ssid} وجاري الاتصال بها.`);
+      }
       setConnectTarget(null);
       setConnectPassword('');
+      if (onRescan) {
+        setTimeout(() => onRescan(), 1200);
+      }
     } catch (err) {
       setConnectStatus(err instanceof Error ? err.message : 'تعذر الاتصال بالشبكة.');
     }
@@ -146,14 +167,64 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
       {nativeMode && permissionRequired && (
         <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
           <div className="text-xs sm:text-sm text-amber-900 dark:text-amber-200">
-            يتطلب نظام أندرويد صلاحية الموقع والأجهزة القريبة لمسح شبكات الواي فاي المحيطة فعلياً.
+            يتطلب نظام أندرويد صلاحية الموقع الدقيق والأجهزة القريبة لقراءة شبكات الواي فاي الحقيقية المحيطة بك.
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onRequestNativePermissions}
+              className="px-4 py-2 min-h-[44px] text-xs font-medium bg-amber-600 hover:bg-amber-700 text-white rounded-lg transition-colors whitespace-nowrap"
+            >
+              منح صلاحية المسح الآن
+            </button>
+            <button
+              type="button"
+              onClick={() => openAppSettings()}
+              className="px-3.5 py-2 min-h-[44px] text-xs font-medium border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 rounded-lg hover:bg-amber-100/60 dark:hover:bg-amber-950/50 whitespace-nowrap"
+            >
+              أذونات التطبيق
+            </button>
+          </div>
+        </div>
+      )}
+
+      {nativeMode && !permissionRequired && locationRequired && (
+        <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs sm:text-sm text-amber-900 dark:text-amber-200">
+            خدمة الموقع (GPS) متوقفة على الهاتف. يمنع نظام أندرويد قراءة شبكات الواي فاي المحيطة إلا عند تشغيل الموقع.
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => openLocationSettings()}
+              className="px-4 py-2 min-h-[44px] text-xs font-medium bg-amber-600 hover:bg-amber-700 text-white rounded-lg transition-colors whitespace-nowrap"
+            >
+              تشغيل الموقع (GPS)
+            </button>
+            {onRescan && (
+              <button
+                type="button"
+                onClick={onRescan}
+                className="px-3.5 py-2 min-h-[44px] text-xs font-medium border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 rounded-lg whitespace-nowrap"
+              >
+                إعادة الفحص
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {nativeMode && !permissionRequired && wifiDisabled && (
+        <div className="bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs sm:text-sm text-rose-900 dark:text-rose-200">
+            الواي فاي متوقف حالياً على هذا الهاتف. فعّل الواي فاي لعرض الشبكات المحيطة.
           </div>
           <button
             type="button"
-            onClick={onRequestNativePermissions}
-            className="px-4 py-2 min-h-[44px] text-xs font-medium bg-amber-600 hover:bg-amber-700 text-white rounded-lg transition-colors whitespace-nowrap"
+            onClick={() => openSystemWifiSettings()}
+            className="px-4 py-2 min-h-[44px] text-xs font-medium bg-rose-600 hover:bg-rose-700 text-white rounded-lg transition-colors whitespace-nowrap"
           >
-            منح صلاحية المسح الآن
+            فتح إعدادات الواي فاي
           </button>
         </div>
       )}
@@ -237,7 +308,14 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
               />
             </div>
           )}
-          <div className="flex justify-end">
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => openSystemWifiSettings()}
+              className="px-3.5 py-2 min-h-[44px] text-xs font-medium border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              قائمة واي فاي النظام
+            </button>
             <button
               type="submit"
               className="px-4 py-2 min-h-[44px] text-xs font-medium bg-sky-600 hover:bg-sky-700 text-white rounded-lg"
@@ -503,8 +581,18 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
               {filteredNetworks.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-10 text-center text-slate-500 dark:text-slate-400">
-                    لا توجد شبكات مطابقة لنتيجة البحث الحالية.
+                  <td colSpan={7} className="py-10 px-4 text-center text-slate-500 dark:text-slate-400 space-y-2">
+                    <div>
+                      {networks.length === 0 && nativeMode
+                        ? permissionRequired
+                          ? 'يرجى منح صلاحية الموقع والأجهزة القريبة في الأعلى لقراءة الشبكات الحقيقية.'
+                          : locationRequired
+                          ? 'يرجى تفعيل خدمة الموقع (GPS) على الهاتف ثم الضغط على إعادة الفحص لقراءة الشبكات المحيطة.'
+                          : wifiDisabled
+                          ? 'الواي فاي متوقف حالياً على الهاتف. قم بتشغيله ثم أعد الفحص.'
+                          : 'لم يرصد الهاتف شبكات واي فاي بعد. تأكد من تشغيل الواي فاي والموقع ثم اضغط مسح.'
+                        : 'لا توجد شبكات مطابقة لنتيجة البحث الحالية.'}
+                    </div>
                   </td>
                 </tr>
               ) : (

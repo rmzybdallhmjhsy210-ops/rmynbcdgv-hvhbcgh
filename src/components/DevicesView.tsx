@@ -382,8 +382,10 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
               {filteredDevices.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-10 text-center text-slate-500 dark:text-slate-400">
-                    لا توجد أجهزة مطابقة للتصفية المحددة.
+                  <td colSpan={7} className="py-10 px-4 text-center text-slate-500 dark:text-slate-400">
+                    {devices.length === 0 && nativeMode
+                      ? 'اضغط على «فحص أجهزة الشبكة المحلية» أعلاه لاكتشاف الأجهزة المتصلة فعلياً بنفس شبكة الواي فاي.'
+                      : 'لا توجد أجهزة مطابقة للتصفية المحددة.'}
                   </td>
                 </tr>
               ) : (
